@@ -1,0 +1,147 @@
+#!/bin/bash
+# agent-needs-you: a desktop notification when a coding agent's session waits
+# for you, naming the workspace its terminal is on.
+#
+#   agent-needs-you            a Claude Code hook: reads the hook's JSON on
+#                              standard input. A Notification event (a
+#                              permission prompt, a question, waiting for
+#                              input) sends the notification; any other event
+#                              (you answered, the agent works again, the
+#                              session ended) takes it away.
+#   agent-needs-you --test     send a sample notification for this terminal
+#   agent-needs-you --dry-run  as a hook, but print what would be sent
+#
+# The workspace is that of the window whose process is a parent of this one
+# (the terminal the agent runs in), or runs in the same systemd unit. Nothing
+# is sent while that window is the one in use: you are looking at it.
+# A click on the notification goes to the terminal.
+#
+# AGENT_NEEDS_YOU_NAME      what to call the agent (default: Claude)
+# AGENT_NEEDS_YOU_ALWAYS=1  notify also when the terminal is the window in use
+set -u
+
+dir="${XDG_RUNTIME_DIR:-/tmp}/agent-needs-you"
+agent="${AGENT_NEEDS_YOU_NAME:-Claude}"
+
+dry=""
+[[ ${1:-} == --dry-run ]] && dry=1
+if [[ ${1:-} == --test ]]; then
+  input='{"hook_event_name":"Notification","notification_type":"permission_prompt","session_id":"test","message":"This is what a session that waits for you looks like."}'
+  AGENT_NEEDS_YOU_ALWAYS=1
+else
+  input=$(cat)
+fi
+
+# One jq call for all fields; a tab cannot be inside any of them after gsub.
+IFS=$'\t' read -r event kind session cwd message < <(
+  jq -r '[.hook_event_name, .notification_type, .session_id, .cwd, .message]
+         | map((. // "") | tostring | gsub("[\\t\\n\\r]+"; " ") | if . == "" then "-" else . end) | join("\t")' <<<"$input" 2>/dev/null
+)
+[[ -n ${session:-} && $session != - ]] || exit 0
+session=${session//[^A-Za-z0-9_-]/}
+idfile="$dir/$session"
+
+close() {
+  [[ -f $idfile ]] || return 0
+  local id
+  id=$(<"$idfile")
+  rm -f "$idfile"
+  [[ $id =~ ^[0-9]+$ ]] && busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+    org.freedesktop.Notifications CloseNotification u "$id" >/dev/null 2>&1
+  return 0
+}
+
+if [[ $event != Notification ]]; then
+  [[ -n $dry ]] && { echo "close"; exit 0; }
+  close
+  exit 0
+fi
+
+[[ $kind == - ]] && case "${message,,}" in
+  *permission*) kind=permission_prompt ;;
+  *waiting*) kind=idle_prompt ;;
+esac
+case $kind in
+  permission_prompt | idle_prompt | elicitation_dialog) ;;
+  *) exit 0 ;; # signed in, and other news that needs no answer
+esac
+
+# The window of this session's terminal: "address<TAB>workspace name".
+find_window() {
+  local clients pid seen=0 unit hit
+  clients=$(hyprctl clients -j 2>/dev/null | jq -r '.[] | select(.mapped != false) | [.pid, .address, .workspace.name] | @tsv' 2>/dev/null)
+  [[ -n $clients ]] || return 1
+  pid=$PPID
+  while ((pid > 1 && seen < 40)); do
+    hit=$(awk -F'\t' -v p="$pid" '$1 == p { print $2 "\t" $3; exit }' <<<"$clients")
+    [[ -n $hit ]] && { echo "$hit"; return 0; }
+    # the parent: the fourth field, after the name in brackets
+    pid=$(sed -E 's/^.*\) [A-Za-z] ([0-9]+) .*$/\1/' "/proc/$pid/stat" 2>/dev/null) || break
+    [[ $pid =~ ^[0-9]+$ ]] || break
+    seen=$((seen + 1))
+  done
+  # A terminal that is not a parent (a multiplexer, a terminal server): the
+  # window whose process runs in the same app unit.
+  unit=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  [[ ${unit##*/} == app-* ]] || return 1
+  while IFS=$'\t' read -r pid address name; do
+    [[ $(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null) == "$unit" ]] && { printf '%s\t%s\n' "$address" "$name"; return 0; }
+  done <<<"$clients"
+  return 1
+}
+
+address="" workspace=""
+IFS=$'\t' read -r address workspace < <(find_window) || true
+
+if [[ -n $address && -z ${AGENT_NEEDS_YOU_ALWAYS:-} ]]; then
+  if [[ $(hyprctl activewindow -j 2>/dev/null | jq -r '.address // ""' 2>/dev/null) == "$address" ]]; then
+    [[ -n $dry ]] && echo "nothing: the terminal is the window in use"
+    exit 0
+  fi
+fi
+
+# The session's name, as Claude Code shows it; else the folder it works in.
+name=""
+sessions="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions"
+if [[ -d $sessions ]]; then
+  name=$(jq -rs --arg id "$session" 'map(select(.sessionId == $id))[0].name // ""' "$sessions"/*.json 2>/dev/null) || name=""
+fi
+[[ -z $name && $cwd != - ]] && name=${cwd##*/}
+
+case $workspace in
+  "") where="" ;;
+  special:*) where=" on the special workspace ${workspace#special:}" ;;
+  *) where=" on workspace $workspace" ;;
+esac
+case $kind in
+  permission_prompt) headline="$agent needs your permission$where" ;;
+  elicitation_dialog) headline="$agent has a question$where" ;;
+  *) headline="$agent waits for you$where" ;;
+esac
+[[ $message == - ]] && message=""
+body="$name"
+[[ -n $name && -n $message ]] && body+=$'\n'
+body+="$message"
+
+if [[ -n $dry ]]; then
+  printf 'headline: %s\nbody: %s\nwindow: %s\nsticky: %s\n' "$headline" "${body//$'\n'/ | }" "${address:-none}" "$([[ $kind != idle_prompt ]] && echo yes || echo no)"
+  exit 0
+fi
+
+mkdir -p "$dir"
+replace=0
+[[ -f $idfile ]] && replace=$(<"$idfile")
+[[ $replace =~ ^[0-9]+$ ]] || replace=0
+
+if type -P omarchy-notification-send >/dev/null; then
+  args=(--app-name "$agent" -g 󰚩 -u normal -r "$replace" -p)
+  # Blocked in the middle of its work: the card stays until it is answered.
+  [[ $kind != idle_prompt ]] && args+=(--sticky)
+  args+=("$headline" "$body")
+  [[ -n $address ]] && args+=(--exec hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })")
+  id=$(omarchy-notification-send "${args[@]}" 2>/dev/null) || id=""
+else
+  id=$(notify-send -a "$agent" -u normal -r "$replace" -p "$headline" "$body" 2>/dev/null) || id=""
+fi
+[[ $id =~ ^[0-9]+$ ]] && echo "$id" >"$idfile"
+exit 0
