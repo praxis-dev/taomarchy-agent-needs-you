@@ -19,6 +19,9 @@ look at its terminal. With this tweak Omarchy shows a notification:
 - A permission prompt or a question stays on screen until you answer; the
   notification goes away by itself once you have, or once the agent moves on.
   "Waits for your input" is an ordinary notification that fades.
+  With [Notification center](https://github.com/praxis-dev/taomarchy-notification-center)
+  installed, it leaves the screen after five seconds like every other card
+  and waits in the bell's list instead, where it still goes away by itself.
 - Nothing is sent while the session's terminal is the window you are using.
 - No sound: Omarchy's notifications are silent.
 - For Claude Code. Made and tested on Omarchy 4.6.1 with Claude Code 2.1.
