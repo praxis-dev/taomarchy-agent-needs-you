@@ -66,6 +66,20 @@ check "a turn that went back to work is not told" "1" "$(sent)"
 real Notification idle_prompt s-3
 check "waiting with no end of turn seen: told as before" "2" "$(sent)"
 echo '{"address":"0xb"}' >"$t/active"
+real Stop "" s-4; sleep 0.8
+echo '{"address":"0xa"}' >"$t/active"
+real Notification idle_prompt s-4
+check "a turn that ended in front of you is not told after you left" "2" "$(sent)"
+real UserPromptSubmit "" s-4
+real Stop "" s-4
+echo '{"address":"0xb"}' >"$t/active"; sleep 0.8
+echo '{"address":"0xa"}' >"$t/active"
+real Notification idle_prompt s-4
+check "a turn you came to see before it was told is not told later" "2" "$(sent)"
+real UserPromptSubmit "" s-4
+real Notification idle_prompt s-4
+check "the next wait, not seen, is told again" "3" "$(sent)"
+echo '{"address":"0xb"}' >"$t/active"
 check "the terminal is the window in use: nothing" "nothing: the terminal is the window in use" "$(hook Notification permission_prompt s-1 "x")"
 check "no session: nothing" "" "$(echo '{}' | "$tool" --dry-run)"
 check "not JSON: nothing, no error" "0" "$(echo 'oops' | "$tool" --dry-run >/dev/null 2>&1; echo $?)"

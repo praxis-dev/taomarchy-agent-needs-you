@@ -61,7 +61,8 @@ if [[ ${1:-} == --later ]]; then
   sleep "${AGENT_NEEDS_YOU_SETTLE:-3}"
   [[ -f $idfile.ended && $(<"$idfile.ended") == "$mark" ]] || exit 0
   rm -f "$idfile.ended"
-  in_use "$address" && exit 0
+  # You came to the terminal in the meantime: you have seen it.
+  in_use "$address" && { : >"$idfile.told"; exit 0; }
   send "$idfile" "" "$address" "$headline" "$body"
   : >"$idfile.told"
   exit 0
@@ -117,7 +118,7 @@ case $kind in
   *) exit 0 ;; # signed in, and other news that needs no answer
 esac
 # Claude Code's own "waiting for your input", a minute after the turn ended:
-# already told.
+# already told, or the turn ended in front of you.
 [[ $kind == idle_prompt && -e $idfile.told ]] && exit 0
 
 # The window of this session's terminal: "address<TAB>workspace name".
@@ -148,7 +149,10 @@ address="" workspace=""
 IFS=$'\t' read -r address workspace < <(find_window) || true
 
 if in_use "$address"; then
-  [[ -n $dry ]] && echo "nothing: the terminal is the window in use"
+  [[ -n $dry ]] && { echo "nothing: the terminal is the window in use"; exit 0; }
+  # You watched the turn end: "waiting for your input" a minute later, when
+  # you may be elsewhere, would tell you what you have read.
+  [[ $kind == turn_end ]] && { mkdir -p "$dir"; : >"$idfile.told"; }
   exit 0
 fi
 

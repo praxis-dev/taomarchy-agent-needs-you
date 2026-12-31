@@ -30,5 +30,5 @@ or project names of a real person.
 - The end of a turn (`Stop`) is told by a detached second run (`--later`),
   so the hook itself returns at once. Its state is two files next to the
   session's id file: `.ended` (a turn end waits to be told) and `.told` (it
-  was, so `idle_prompt` adds nothing); every other event removes both.
+  was, or it ended with the terminal in use, so `idle_prompt` adds nothing); every other event removes both.
 - The README is the user's page: what changes for them, install, uninstall.

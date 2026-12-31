@@ -25,6 +25,8 @@ look at its terminal. With this tweak Omarchy shows a notification:
   installed, it leaves the screen after five seconds like every other card
   and waits in the bell's list instead, where it still goes away by itself.
 - Nothing is sent while the session's terminal is the window you are using.
+  A turn that ended while you were looking at it is not told afterwards
+  either, when you have moved to another window: you have read it.
 - No sound: Omarchy's notifications are silent.
 - For Claude Code. Made and tested on Omarchy 4.6.1 with Claude Code 2.1.
 
