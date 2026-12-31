@@ -39,7 +39,32 @@ check "waiting for input: the folder when the session has no name, not sticky" \
 out=$(hook Notification "" s-2 "Claude needs your permission to use Write")
 check "no kind given: read from the message" "headline: Claude needs your permission on workspace 4" "${out%%$'\n'*}"
 check "news that needs no answer: nothing" "" "$(hook Notification auth_success s-1 "Signed in")"
-check "any other event takes the notification away" "close" "$(hook Stop "" s-1 "")"
+check "any other event takes the notification away" "close" "$(hook PostToolUse "" s-1 "")"
+out=$(hook Stop "" s-1 "")
+check "the end of a turn: told at once, not a minute later" \
+  "headline: Claude waits for you on workspace 4|body: Fix the login page | Claude has finished and is waiting for your input|window: 0xb|sticky: no|sent: once the turn has stayed ended" "${out//$'\n'/|}"
+
+# The real run, with a stand-in for the sender that records what it was given.
+cat >"$t/bin/omarchy-notification-send" <<S
+#!/bin/bash
+echo sent >>"$t/sent"
+echo 7
+S
+chmod +x "$t/bin/omarchy-notification-send"
+real() { # event kind session
+  jq -nc --arg e "$1" --arg k "$2" --arg s "$3" \
+    '{hook_event_name: $e, session_id: $s, cwd: "/work/my-project", message: "Claude is waiting for your input"} + (if $k == "" then {} else {notification_type: $k} end)' | AGENT_NEEDS_YOU_SETTLE=0.3 "$tool"
+}
+sent() { grep -c . "$t/sent" 2>/dev/null || true; }
+real Stop "" s-3; sleep 0.8
+check "a turn that stayed ended is told" "1" "$(sent)"
+real Notification idle_prompt s-3
+check "Claude Code's own notice a minute later adds nothing" "1" "$(sent)"
+real UserPromptSubmit "" s-3
+real Stop "" s-3; real PostToolUse "" s-3; sleep 0.8
+check "a turn that went back to work is not told" "1" "$(sent)"
+real Notification idle_prompt s-3
+check "waiting with no end of turn seen: told as before" "2" "$(sent)"
 echo '{"address":"0xb"}' >"$t/active"
 check "the terminal is the window in use: nothing" "nothing: the terminal is the window in use" "$(hook Notification permission_prompt s-1 "x")"
 check "no session: nothing" "" "$(echo '{}' | "$tool" --dry-run)"

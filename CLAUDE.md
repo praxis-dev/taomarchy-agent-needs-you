@@ -27,4 +27,8 @@ or project names of a real person.
 - Inside `agent-workspace desktop` the windows have no process id, so the
   workspace cannot be found there; test the mapping with `--dry-run` from a
   real terminal.
+- The end of a turn (`Stop`) is told by a detached second run (`--later`),
+  so the hook itself returns at once. Its state is two files next to the
+  session's id file: `.ended` (a turn end waits to be told) and `.told` (it
+  was, so `idle_prompt` adds nothing); every other event removes both.
 - The README is the user's page: what changes for them, install, uninstall.

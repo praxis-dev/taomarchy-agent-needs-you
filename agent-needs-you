@@ -5,9 +5,11 @@
 #   agent-needs-you            a Claude Code hook: reads the hook's JSON on
 #                              standard input. A Notification event (a
 #                              permission prompt, a question, waiting for
-#                              input) sends the notification; any other event
-#                              (you answered, the agent works again, the
-#                              session ended) takes it away.
+#                              input) sends the notification, and so does
+#                              the end of the agent's turn (Stop), a few
+#                              seconds later unless it went back to work;
+#                              any other event (you answered, the agent
+#                              works again, the session ended) takes it away.
 #   agent-needs-you --test     send a sample notification for this terminal
 #   agent-needs-you --dry-run  as a hook, but print what would be sent
 #
@@ -18,10 +20,52 @@
 #
 # AGENT_NEEDS_YOU_NAME      what to call the agent (default: Claude)
 # AGENT_NEEDS_YOU_ALWAYS=1  notify also when the terminal is the window in use
+# AGENT_NEEDS_YOU_SETTLE    seconds after the end of a turn before it is told
+#                           (default: 3)
 set -u
 
 dir="${XDG_RUNTIME_DIR:-/tmp}/agent-needs-you"
 agent="${AGENT_NEEDS_YOU_NAME:-Claude}"
+
+# The terminal is the window in use.
+in_use() { # address
+  [[ -n $1 && -z ${AGENT_NEEDS_YOU_ALWAYS:-} ]] || return 1
+  [[ $(hyprctl activewindow -j 2>/dev/null | jq -r '.address // ""' 2>/dev/null) == "$1" ]]
+}
+
+# Sends the notification and remembers its id for the session.
+send() { # idfile sticky address headline body
+  local idfile=$1 sticky=$2 address=$3 headline=$4 body=$5 replace=0 id args
+  mkdir -p "$dir"
+  [[ -f $idfile ]] && replace=$(<"$idfile")
+  [[ $replace =~ ^[0-9]+$ ]] || replace=0
+  if type -P omarchy-notification-send >/dev/null; then
+    args=(--app-name "$agent" -g 󰚩 -u normal -r "$replace" -p)
+    # Blocked in the middle of its work: the card stays until it is answered.
+    [[ -n $sticky ]] && args+=(--sticky)
+    args+=("$headline" "$body")
+    [[ -n $address ]] && args+=(--exec hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })")
+    id=$(omarchy-notification-send "${args[@]}" 2>/dev/null) || id=""
+  else
+    id=$(notify-send -a "$agent" -u normal -r "$replace" -p "$headline" "$body" 2>/dev/null) || id=""
+  fi
+  [[ $id =~ ^[0-9]+$ ]] && echo "$id" >"$idfile"
+  return 0
+}
+
+# The second half of the end of a turn, on its own after the hook returned:
+# the turn is told once it has stayed ended. Another hook may send the agent
+# back to work, and any event of the session in between takes the mark away.
+if [[ ${1:-} == --later ]]; then
+  idfile=$2 mark=$3 address=$4 headline=$5 body=$6
+  sleep "${AGENT_NEEDS_YOU_SETTLE:-3}"
+  [[ -f $idfile.ended && $(<"$idfile.ended") == "$mark" ]] || exit 0
+  rm -f "$idfile.ended"
+  in_use "$address" && exit 0
+  send "$idfile" "" "$address" "$headline" "$body"
+  : >"$idfile.told"
+  exit 0
+fi
 
 dry=""
 [[ ${1:-} == --dry-run ]] && dry=1
@@ -42,6 +86,7 @@ session=${session//[^A-Za-z0-9_-]/}
 idfile="$dir/$session"
 
 close() {
+  [[ -e $idfile.ended || -e $idfile.told ]] && rm -f "$idfile.ended" "$idfile.told"
   [[ -f $idfile ]] || return 0
   local id
   id=$(<"$idfile")
@@ -51,7 +96,13 @@ close() {
   return 0
 }
 
-if [[ $event != Notification ]]; then
+if [[ $event == Stop ]]; then
+  # The turn ended: the agent waits for you from now on, not from the minute
+  # later at which Claude Code says so itself.
+  [[ -z $dry ]] && close
+  kind=turn_end
+  message="$agent has finished and is waiting for your input"
+elif [[ $event != Notification ]]; then
   [[ -n $dry ]] && { echo "close"; exit 0; }
   close
   exit 0
@@ -62,9 +113,12 @@ fi
   *waiting*) kind=idle_prompt ;;
 esac
 case $kind in
-  permission_prompt | idle_prompt | elicitation_dialog) ;;
+  permission_prompt | idle_prompt | elicitation_dialog | turn_end) ;;
   *) exit 0 ;; # signed in, and other news that needs no answer
 esac
+# Claude Code's own "waiting for your input", a minute after the turn ended:
+# already told.
+[[ $kind == idle_prompt && -e $idfile.told ]] && exit 0
 
 # The window of this session's terminal: "address<TAB>workspace name".
 find_window() {
@@ -93,11 +147,9 @@ find_window() {
 address="" workspace=""
 IFS=$'\t' read -r address workspace < <(find_window) || true
 
-if [[ -n $address && -z ${AGENT_NEEDS_YOU_ALWAYS:-} ]]; then
-  if [[ $(hyprctl activewindow -j 2>/dev/null | jq -r '.address // ""' 2>/dev/null) == "$address" ]]; then
-    [[ -n $dry ]] && echo "nothing: the terminal is the window in use"
-    exit 0
-  fi
+if in_use "$address"; then
+  [[ -n $dry ]] && echo "nothing: the terminal is the window in use"
+  exit 0
 fi
 
 # The session's name, as Claude Code shows it; else the folder it works in.
@@ -123,25 +175,21 @@ body="$name"
 [[ -n $name && -n $message ]] && body+=$'\n'
 body+="$message"
 
+sticky=yes
+[[ $kind == idle_prompt || $kind == turn_end ]] && sticky=""
+
 if [[ -n $dry ]]; then
-  printf 'headline: %s\nbody: %s\nwindow: %s\nsticky: %s\n' "$headline" "${body//$'\n'/ | }" "${address:-none}" "$([[ $kind != idle_prompt ]] && echo yes || echo no)"
+  printf 'headline: %s\nbody: %s\nwindow: %s\nsticky: %s\n' "$headline" "${body//$'\n'/ | }" "${address:-none}" "${sticky:-no}"
+  [[ $kind == turn_end ]] && echo "sent: once the turn has stayed ended"
   exit 0
 fi
 
 mkdir -p "$dir"
-replace=0
-[[ -f $idfile ]] && replace=$(<"$idfile")
-[[ $replace =~ ^[0-9]+$ ]] || replace=0
-
-if type -P omarchy-notification-send >/dev/null; then
-  args=(--app-name "$agent" -g 󰚩 -u normal -r "$replace" -p)
-  # Blocked in the middle of its work: the card stays until it is answered.
-  [[ $kind != idle_prompt ]] && args+=(--sticky)
-  args+=("$headline" "$body")
-  [[ -n $address ]] && args+=(--exec hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })")
-  id=$(omarchy-notification-send "${args[@]}" 2>/dev/null) || id=""
-else
-  id=$(notify-send -a "$agent" -u normal -r "$replace" -p "$headline" "$body" 2>/dev/null) || id=""
+if [[ $kind == turn_end ]]; then
+  mark="$$-$RANDOM"
+  echo "$mark" >"$idfile.ended"
+  setsid "$0" --later "$idfile" "$mark" "$address" "$headline" "$body" </dev/null >/dev/null 2>&1 &
+  exit 0
 fi
-[[ $id =~ ^[0-9]+$ ]] && echo "$id" >"$idfile"
+send "$idfile" "$sticky" "$address" "$headline" "$body"
 exit 0

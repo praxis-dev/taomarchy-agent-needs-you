@@ -12,7 +12,9 @@ look at its terminal. With this tweak Omarchy shows a notification:
 > Claude needs your permission to use Bash
 
 - It is sent for a permission prompt, a question the agent asks, and a
-  session that has waited for your input for a minute.
+  session that has finished its turn and waits for your input. The last one
+  comes three seconds after the turn ends, not after the minute Claude Code
+  itself lets pass before it says so.
 - It names the workspace of the session's terminal and the session (its name
   in Claude Code, else its folder).
 - A click on it goes to that terminal.
@@ -66,8 +68,15 @@ up its own parents until it meets a process that owns a window, which is the
 terminal, and asks Hyprland for that window's workspace; a terminal that is
 not a parent (a terminal server, a multiplexer started from it) is found by
 the systemd unit the session runs in. The other hooks (`UserPromptSubmit`,
-`PostToolUse`, `Stop`, `SessionEnd`) run the same command, which then closes
+`PostToolUse`, `SessionEnd`) run the same command, which then closes
 the notification it sent for that session.
+
+The end of a turn is the `Stop` hook. Another `Stop` hook may send the agent
+back to work, so the command waits three seconds (`AGENT_NEEDS_YOU_SETTLE`)
+on its own, after the hook has returned, and sends the notification only if
+no other event of the session came in between. Claude Code's own
+`idle_prompt` a minute later is then left out; it is still used when no end
+of a turn was seen.
 
 A session without a window (one that runs under a detached multiplexer or as
 a service) is notified without a workspace.
